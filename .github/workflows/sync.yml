@@ -1,0 +1,51 @@
+name: Sync mini_hivo
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/sync.yml]
+permissions:
+  contents: write
+concurrency: sync-mini-hivo
+jobs:
+  sync:
+    if: github.repository == 'tasneem-ahmed05/mini_hivo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import upstream branches without force pushes or deletions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/abdoabozena7/mini_hivo.git 'refs/heads/*:refs/upstream/*'
+          git for-each-ref --format='%(objectname) %(refname:strip=2)' refs/upstream/ > "$RUNNER_TEMP/branches"
+          failed=0
+          while read -r src branch; do
+            dst="refs/remotes/origin/$branch"
+            tip=$src
+            if git show-ref --verify --quiet "$dst"; then
+              old=$(git rev-parse "$dst")
+              if git merge-base --is-ancestor "$src" "$old"; then continue; fi
+              if ! git merge-base --is-ancestor "$old" "$src"; then
+                # Keep local commits and skip conflicts without touching the working tree.
+                if ! tree=$(git merge-tree --write-tree "$old" "$src"); then
+                  echo "::error::Manual merge needed for $branch"
+                  failed=1
+                  continue
+                fi
+                tip=$(git commit-tree "$tree" -p "$old" -p "$src" -m "Sync upstream $branch")
+              fi
+            fi
+            if ! git push origin "$tip:refs/heads/$branch"; then
+              echo "::error::Could not update $branch"
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/branches"
+          exit "$failed"
